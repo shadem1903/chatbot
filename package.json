@@ -1,0 +1,23 @@
+{
+  "name": "chatbot-citas",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "backend": "node --env-file-if-exists=.env src/backend.mjs",
+    "demo": "node --env-file-if-exists=.env src/demo.mjs",
+    "start": "node --env-file-if-exists=.env src/server.mjs",
+    "webhook": "node --env-file-if-exists=.env src/server.mjs --webhook-only",
+    "worker": "node --env-file-if-exists=.env src/worker-process.mjs",
+    "knowledge:import": "node --env-file-if-exists=.env scripts/ingest-knowledge.mjs",
+    "inbox": "node --env-file-if-exists=.env src/inbox.mjs",
+    "test": "node --test",
+    "test:conversation": "node --test test/conversation.test.mjs"
+  },
+  "dependencies": {
+    "bullmq": "6.7.10",
+    "ioredis": "6.1.0"
+  }
+}
