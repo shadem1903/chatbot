@@ -14,10 +14,10 @@ const knowledge = {
   articles: [{ aliases: ['dirección', 'dónde quedan', 'ubicación', 'cómo llego', 'en qué calle', 'dónde están ubicados'], answer: 'La sede Centro queda en la Calle 10.' }],
 };
 
-function scenario(extra = {}) {
+function scenario(extra = {}, listedServices = services) {
   const calls = [];
   const backend = {
-    catalog: async () => ({ categories: [{ services }] }),
+    catalog: async () => ({ categories: [{ services: listedServices }] }),
     availability: async (query) => {
       calls.push(query);
       return {
@@ -50,10 +50,25 @@ function variants(group, messages, verify) {
 variants('saludo', [
   'Hola', 'HOLAAA', 'Buenas', 'Buen día', 'Buen dia 👋', 'qué más',
   'qué tal', 'Holi', 'Hey', 'buenas tardes', 'muy buenas', '👋',
+  'Buenas noches parce', 'aló', 'qué hubo', 'quiubo', 'saludos', 'ey', 'Buen díaaa',
+  'Buenas noches, ¿me puedes ayudar?', '¿Quién habla?',
 ], async ({ say }, text) => {
   const response = await say(text);
-  assert.equal(response.interaction, 'menu');
+  assert.match(response.text, /¡Hola!.*¿En qué te puedo ayudar\?/);
+  assert.equal(response.interaction, undefined);
   assert.equal(response.handoff, undefined);
+});
+
+variants('saludo de cortesía', [
+  'como estas', '¿Cómo estás tú?', 'Hola, ¿cómo estás?', '¿Cómo te va?',
+  'Buenas, ¿cómo va todo?', '¿Qué tal estás?', '¿Cómo están hoy?',
+], async ({ say, calls }, text) => {
+  await say('quiero reservar');
+  const result = await say(text);
+  assert.match(result.text, /¡Bien, gracias!/);
+  assert.equal(result.context.pending, 'booking');
+  assert.equal(result.handoff, undefined);
+  assert.equal(calls.length, 0);
 });
 
 variants('precio efectivo', [
@@ -62,6 +77,8 @@ variants('precio efectivo', [
   '¿Qué precio tiene Corte clásico?', 'tarifa de corte clásico',
   'me pasa el valor de corte clásico', 'cuanto cobran por un corte clásico',
   'a cómo el clásico', 'precio del clásico', 'corte clásico precio 👍', 'cuanto cuesta un corte clasico porfa',
+  '¿Qué tarifas manejan para el corte clásico?', 'lista de precios del corte clásico',
+  'Hola, ¿cómo estás? ¿Cuánto cuesta el corte clásico?',
 ], async ({ say, calls }, text) => {
   const response = await say(text);
   assert.match(response.text, /Corte clásico.*30\.000/);
@@ -70,9 +87,89 @@ variants('precio efectivo', [
   assert.equal(calls.length, 0);
 });
 
+variants('precios de todo el catálogo', [
+  'solo quiero saber precios que manejas con los servicios que tengas',
+  'quiero saber los valores de todos los servicios y cada uno',
+  '¿Cuánto cuestan sus servicios?', '¿Cuánto cuesta cada servicio?', '¿Qué precios manejas?',
+  '¿Cuáles son sus tarifas?', 'dime los precios', 'precios porfa', 'tarifario',
+  'Muéstrame la lista de precios', 'costos de los servicios', 'valor de cada uno',
+], async ({ say, calls }, text) => {
+  await say('quiero un precio');
+  const result = await say(text);
+  assert.match(result.text, /^Precios de los servicios/);
+  const lines = result.text.split('\n').filter((line) => line.startsWith('•'));
+  assert.equal(lines.length, services.length);
+  services.forEach(({ name }, index) => assert.ok(lines[index].includes(`${name} · $30.000`)));
+  assert.doesNotMatch(result.text, /35\.000|¿Para qué servicio\?/);
+  assert.equal(result.handoff, undefined);
+  assert.equal(calls.length, 0);
+});
+
+test('el diálogo distingue pedir un precio, ver los nombres y pedir los valores de todos', async () => {
+  const { say } = scenario({
+    backend: {
+      catalog: async () => ({ currency: 'COP', categories: [{ services: services.slice(0, 1) }] }),
+      availability: async () => { throw new Error('No se pidieron cupos'); },
+    },
+  });
+  assert.match((await say('hola')).text, /¿En qué te puedo ayudar\?/);
+  assert.match((await say('como estas')).text, /¡Bien, gracias!/);
+  assert.match((await say('quiero un precio')).text, /¿Para qué servicio\?/);
+  assert.match((await say('solo quiero saber precios que manejas con los servicios que tengas')).text, /Corte clásico · \$30\.000/);
+  const names = await say('quiero saber todos los servicios');
+  assert.match(names.text, /^Servicios disponibles/);
+  assert.doesNotMatch(names.text, /\$30\.000/);
+  assert.match((await say('quiero saber los valores de todos los servicios y cada uno')).text, /Corte clásico · \$30\.000/);
+});
+
+test('la lista de precios usa las tarifas efectivas e indica cuando falta un precio', async () => {
+  const priced = [
+    { ...services[0], professionals: [professional, { ...professional, id: '11', priceFormatted: '$32.000' }] },
+    { ...services[2], professionals: [] },
+    { id: '5', name: 'Peinado', professionals: [] },
+  ];
+  const { say } = scenario({
+    backend: {
+      catalog: async () => ({ currency: 'COP', categories: [{ services: priced }] }),
+      availability: async () => { throw new Error('No se pidieron cupos'); },
+    },
+  });
+  const result = await say('lista de precios');
+  assert.match(result.text, /Corte clásico · tarifas según profesional \(\$30\.000 \/ \$32\.000\)/);
+  assert.match(result.text, /Manicure · \$35\.000/);
+  assert.match(result.text, /Peinado · precio por consultar/);
+});
+
+test('un catálogo largo conserva precios al avanzar sin saltar servicios', async () => {
+  const priced = Array.from({ length: 12 }, (_, index) => ({
+    id: String(index + 1), name: `Servicio ${index + 1} ${'x'.repeat(160)}`,
+    professionals: [professional, { ...professional, id: '11', priceFormatted: '$32.000' }],
+  }));
+  const { say } = scenario({
+    backend: {
+      catalog: async () => ({ currency: 'COP', categories: [{ services: priced }] }),
+      availability: async () => { throw new Error('No se pidieron cupos'); },
+    },
+  });
+  await say('servicios');
+  const first = await say('más precios');
+  const lines = (text) => text.split('\n').filter((line) => line.startsWith('•'));
+  const count = lines(first.text).length;
+  assert.ok(count > 0 && count < 10);
+  assert.match(first.text, /• Servicio 1 /);
+  assert.match(first.text, /El catálogo tiene más servicios/);
+  assert.ok(first.text.length <= 2000);
+  const second = await say('más');
+  assert.match(second.text, /^Más precios de servicios/);
+  assert.ok(second.text.includes(`• Servicio ${count + 1} `));
+  assert.ok([...lines(first.text), ...lines(second.text)].every((line) => line.includes('$30.000')));
+  assert.equal(count + lines(second.text).length, priced.length);
+  assert.match((await say('más precios')).text, /todos los precios/);
+});
+
 variants('catálogo', [
   'servicios', 'SERVICIOS 👀', 'catálogo', 'menú', 'Qué ofrecen',
-  '¿Qué hacen?', '¿Qué manejan?', '¿Qué puedo reservar?', '¿Me muestras el catálogo?',
+  '¿Qué hacen?', '¿Qué manejan?', '¿Qué manejas?', '¿Qué puedo reservar?', '¿Me muestras el catálogo?',
   '¿Qué tienen para hacerme?', 'ver lista de servicios', 'muéstrame lo que ofrecen',
 ], async ({ say, calls }, text) => {
   const response = await say(text);
@@ -103,9 +200,107 @@ variants('disponibilidad mañana', [
   'corte clásico el 1 de diciembre', 'corte clásico 2026-12-01', 'el martes un corte clásico',
 ], async ({ say, calls }, text) => {
   const response = await say(text);
-  assert.match(response.text, /Cupos para Corte clásico el 2026-12-01/);
+  assert.match(response.text, /Cupos para Corte clásico el martes 1 de diciembre de 2026/);
   assert.equal(response.handoff, undefined);
   assert.deepEqual(calls.map(({ serviceId, date }) => [serviceId, date]), [['1', '2026-12-01']]);
+});
+
+test('consulta agenda hoy, mañana y el jueves sin volver a preguntar por el único servicio', async () => {
+  const { say, calls } = scenario({ bookingUrl: undefined }, services.slice(0, 1));
+  assert.match((await say('que servicios tienes')).text, /Corte clásico/);
+  for (const [input, label] of [
+    ['tienes agenda para hoy', 'lunes 30 de noviembre de 2026'],
+    ['tienes agenda para hoy ', 'lunes 30 de noviembre de 2026'],
+    ['para mañana', 'martes 1 de diciembre de 2026'],
+    ['para el jueves', 'jueves 3 de diciembre de 2026'],
+  ]) {
+    const result = await say(input);
+    assert.ok(result.text.includes(`Cupos para Corte clásico el ${label}`));
+    assert.doesNotMatch(result.text, /reservar|confirmar la cita|¿Para qué servicio/);
+    assert.equal(result.context.pending, 'availability');
+  }
+  const last = await say('no quiero recervar solo quiero saber');
+  assert.match(last.text, /Te puedo mostrar los horarios disponibles/);
+  assert.equal(last.handoff, undefined);
+  assert.equal(last.context.pending, 'availability');
+  assert.deepEqual(calls.map(({ date }) => date), ['2026-11-30', '2026-11-30', '2026-12-01', '2026-12-03']);
+});
+
+test('una consulta de agenda con varios servicios conserva la última fecha y pide elegir servicio', async () => {
+  const { say, calls } = scenario();
+  await say('servicios');
+  for (const input of ['tienes agenda para hoy', 'para mañana', 'para el jueves']) {
+    const result = await say(input);
+    assert.match(result.text, /¿Para qué servicio\?/);
+    assert.equal(result.context.pending, 'availability');
+  }
+  assert.equal(calls.length, 0);
+  assert.match((await say('3')).text, /Cupos para Manicure el jueves 3 de diciembre de 2026/);
+  assert.deepEqual(calls.map(({ serviceId, date }) => [serviceId, date]), [['3', '2026-12-03']]);
+});
+
+test('saber si hay agenda cambia una reserva pendiente a una consulta', async () => {
+  const { say, calls } = scenario({}, services.slice(0, 1));
+  await say('quiero reservar corte clásico mañana');
+  const result = await say('no quiero recervar solo quiero saber si tienen agenda el jueves a las 10 am');
+  assert.match(result.text, /Cupos para Corte clásico el jueves 3 de diciembre de 2026[\s\S]*• 10:00/);
+  assert.doesNotMatch(result.text, /pendiente de confirmación|reservar/);
+  assert.equal(result.context.pending, 'availability');
+  assert.equal(result.handoff, undefined);
+  assert.equal(calls.at(-1)?.date, '2026-12-03');
+});
+
+test('una consulta con otro servicio mencionado no elige el único servicio por defecto', async () => {
+  const { say, calls } = scenario({}, services.slice(0, 1));
+  await say('servicios');
+  assert.match((await say('¿Tienes agenda para pedicure mañana?')).text, /¿Para qué servicio\?/);
+  assert.equal(calls.length, 0);
+});
+
+test('una consulta sencilla usa el único servicio aunque la IA esté configurada', async () => {
+  let predictions = 0;
+  const { say } = scenario({ interpret: async () => { predictions++; return null; } }, services.slice(0, 1));
+  const result = await say('tienes agenda para el jueves 3 de diciembre de 2026 a las 10 am');
+  assert.match(result.text, /Cupos para Corte clásico el jueves 3 de diciembre de 2026[\s\S]*• 10:00/);
+  assert.equal(predictions, 0);
+});
+
+test('agenda una cita sigue siendo una petición de reserva', async () => {
+  const { say } = scenario({}, services.slice(0, 1));
+  const result = await say('agenda una cita para el jueves');
+  assert.match(result.text, /¿Para qué servicio quieres reservar\?/);
+  assert.equal(result.context.pending, 'booking');
+});
+
+for (const [input, date, label] of [
+  ['el jueves', '2026-12-03', 'jueves 3 de diciembre de 2026'],
+  ['viernes', '2026-12-04', 'viernes 4 de diciembre de 2026'],
+  ['miércoles 2 de diciembre 2026', '2026-12-02', 'miércoles 2 de diciembre de 2026'],
+  ['el viernes 4 de diciembre de 2026', '2026-12-04', 'viernes 4 de diciembre de 2026'],
+  ['miércoles, 2 de diciembre de 2026', '2026-12-02', 'miércoles 2 de diciembre de 2026'],
+]) {
+  test(`entiende ${input} y muestra la fecha completa`, async () => {
+    const { say, calls } = scenario();
+    const result = await say(`Corte clásico ${input} a las 10 am`);
+    assert.ok(result.text.includes(`Cupos para Corte clásico el ${label}`));
+    assert.equal(calls[0]?.date, date);
+  });
+}
+
+test('las opciones de fecha se pueden copiar desde la respuesta del bot', async () => {
+  const { say, calls } = scenario();
+  const prompt = await say('quiero reservar corte clásico');
+  assert.match(prompt.text, /por ejemplo «martes 1 de diciembre de 2026»/);
+
+  const proposed = await say('¿qué fechas hay?');
+  assert.match(proposed.text, /• miércoles 2 de diciembre de 2026 ·/);
+  const time = await say('dame una de la 10');
+  assert.match(time.text, /miércoles 2 de diciembre de 2026/);
+  assert.match((await say('¿quedó reservado?')).text, /miércoles 2 de diciembre de 2026/);
+  const selected = await say('miércoles 2 de diciembre de 2026');
+  assert.match(selected.text, /Cupos para Corte clásico el miércoles 2 de diciembre de 2026[\s\S]*• 10:00/);
+  assert.doesNotMatch(selected.text, /2026-12-02/);
+  assert.equal(calls.at(-1)?.date, '2026-12-02');
 });
 
 variants('aclarar corte ambiguo', [
@@ -200,17 +395,17 @@ test('una respuesta que no elige un servicio obtiene una aclaración diferente',
   await say('quiero reservar mañana');
   await say('servicios');
   const result = await say('mmm qué raro');
-  assert.match(result.text, /¿Quieres consultar un precio/);
+  assert.match(result.text, /¿Me cuentas un poco más/);
   assert.equal(result.handoff, undefined);
   assert.equal(result.context.pending, 'booking');
-  assert.match((await say('2')).text, /Cupos para Corte \+ barba el 2026-12-01/);
+  assert.match((await say('2')).text, /Cupos para Corte \+ barba el martes 1 de diciembre de 2026/);
 });
 
 test('una selección ambigua conserva la intención de reservar', async () => {
   const { say } = scenario();
   await say('quiero reservar mañana');
   assert.match((await say('corte')).text, /¿Para qué servicio quieres reservar/);
-  assert.match((await say('2')).text, /Cupos para Corte \+ barba el 2026-12-01/);
+  assert.match((await say('2')).text, /Cupos para Corte \+ barba el martes 1 de diciembre de 2026/);
 });
 
 variants('recepción y cita existente', [
@@ -249,7 +444,7 @@ for (const [choice, id] of [['1', '1'], ['la segunda', '2'], ['opción 2', '2'],
     const { say, calls } = scenario();
     await say('quiero un corte mañana en la tarde');
     const response = await say(choice);
-    assert.match(response.text, /Cupos para .+ el 2026-12-01/);
+    assert.match(response.text, /Cupos para .+ el martes 1 de diciembre de 2026/);
     assert.match(response.text, /15:00/);
     assert.doesNotMatch(response.text, /09:00/);
     assert.equal(calls[0].serviceId, id);
@@ -285,7 +480,7 @@ for (const text of ['otra hora', 'otro horario', 'más cupos']) {
 test('pide una aclaración y luego retoma la consulta sin una transferencia', async () => {
   const { say } = scenario();
   const first = await say('mm nop');
-  assert.match(first.text, /servicio|recepción/);
+  assert.match(first.text, /¿Me cuentas un poco más/);
   assert.equal(first.handoff, undefined);
   const second = await say('quiero reservar');
   assert.equal(second.context.pending, 'booking');
@@ -350,7 +545,7 @@ for (const [name, fakeFetch] of [
     const { say } = scenario({ interpret });
     const first = await say('me gustaría arreglarme las uñas');
     assert.equal(first.handoff, undefined);
-    assert.match(first.text, /consultar un precio|buscar cupos/);
+    assert.match(first.text, /¿Me cuentas un poco más/);
     assert.match((await say('precio Manicure')).text, /Manicure.*30\.000/);
   });
 }
@@ -377,8 +572,264 @@ test('se puede cambiar de servicio manteniendo la fecha de una consulta de reser
   const { say, calls } = scenario();
   await say('quiero reservar corte clásico mañana');
   const change = await say('mejor Manicure');
-  assert.match(change.text, /Cupos para Manicure el 2026-12-01/);
+  assert.match(change.text, /Cupos para Manicure el martes 1 de diciembre de 2026/);
   assert.deepEqual(calls.map(({ serviceId, date }) => [serviceId, date]), [
     ['1', '2026-12-01'], ['3', '2026-12-01'],
   ]);
+});
+
+const dayQueries = [
+  'que dias teines libre', 'o que dia esta disponible', 'que dia tienes disponible',
+  'si no hay cupos que dias tienes', '¿Qué fechas tienen libres?', '¿Qué día puedes?',
+  'q dias hay', 'ke fechas dispnibles hay', 'cuál es el próximo cupo', 'primer horario disponible',
+  '¿Cuáles son los días libres?', 'qué día tiene cupos', 'q fecha teinen', 'qué días tienes disponivles',
+];
+
+variants('buscar días con servicio elegido', dayQueries, async ({ say, calls }, text) => {
+  await say('precio Corte clásico');
+  const result = await say(text);
+  assert.match(result.text, /Próximos días con cupos para Corte clásico/);
+  assert.match(result.text, /martes 1 de diciembre de 2026/);
+  assert.equal(result.handoff, undefined);
+  assert.deepEqual(calls.map(({ date }) => date), ['2026-11-30', '2026-12-01', '2026-12-02']);
+});
+
+variants('buscar días después de elegir servicio', dayQueries, async ({ say, calls }, text) => {
+  const request = await say(text);
+  assert.match(request.text, /¿Para qué servicio\?/);
+  assert.equal(calls.length, 0);
+  assert.match((await say('Corte clásico')).text, /Próximos días con cupos para Corte clásico/);
+  assert.ok(calls.every(({ serviceId }) => serviceId === '1'));
+});
+
+for (const [phrase, date] of [
+  ['para duespues de 3 dias', '2026-12-03'], ['en 3 días', '2026-12-03'],
+  ['dentro de tres días', '2026-12-03'], ['de aquí a 3 días', '2026-12-03'],
+  ['tres días después', '2026-12-03'], ['para despeus de 3 días', '2026-12-03'],
+  ['en una semana', '2026-12-07'], ['en quince días', '2026-12-15'],
+  ['para mñn', '2026-12-01'], ['para mannaa', '2026-12-01'],
+  ['pasado maniana', '2026-12-02'], ['para oy', '2026-11-30'],
+]) {
+  for (const time of ['a las 12 pm', 'al mediodía', 'a las 12pm']) {
+    test(`fecha y hora · ${phrase} ${time}`, async () => {
+      const { say, calls } = scenario();
+      await say('Corte clásico mañana a las 3 pm');
+      const result = await say(`${phrase} ${time}`);
+      assert.match(result.text, /• 12:00/);
+      assert.doesNotMatch(result.text, /• 15:00/);
+      assert.equal(calls.at(-1)?.date, date);
+    });
+  }
+}
+
+variants('ver valores en mitad de una reserva', [
+  'y los valores', 'y las tarifas', 'y los precos', 'y los valroes',
+  'precios de cada servcio', 'y los vaolres', 'cuanto cuestan todos los servcios',
+], async ({ say, calls }, text) => {
+  await say('quireo reserbar para oy');
+  await say('q servcios tienes');
+  assert.match((await say(text)).text, /Precios de los servicios/);
+  const chosen = await say('quiero el corte 1');
+  assert.match(chosen.text, /Cupos para Corte clásico el lunes 30 de noviembre de 2026/);
+  assert.deepEqual(calls.map(({ serviceId, date }) => [serviceId, date]), [['1', '2026-11-30']]);
+});
+
+variants('elegir una hora ofrecida', [
+  'entonces dame una de la 10', 'dame las diez', 'me quedo con la de las 10',
+  'las 10', 'y las 10', '10am', 'a las 10 a. m.', 'quiero la de 10:00', '10 am porfa',
+], async ({ say, calls }, text) => {
+  await say('quiero reservar corte clásico mañana');
+  const picked = await say(text);
+  assert.match(picked.text, /• 10:00/);
+  assert.doesNotMatch(picked.text, /• 09:00|• 15:00/);
+  assert.match(picked.text, /pendiente de confirmación/);
+  assert.equal(calls.at(-1)?.date, '2026-12-01');
+  assert.equal(picked.handoff, undefined);
+});
+
+variants('explicar el estado de una reserva', [
+  'quedo reservado ?', 'y por que no reservo', 'xq no se reservo', 'ya se agendó', 'quedó reserbado',
+  '¿Ya quedó confirmada?', '¿Reservaste mi cita?', 'ya se confirmó', 'entonces quedo mi cita confirmada',
+], async ({ say, calls }, text) => {
+  await say('quiero reservar corte clásico mañana');
+  const status = await say(text);
+  assert.match(status.text, /La cita se confirma al completar la reserva/);
+  assert.match(status.text, /https:\/\/negocio\.example\/reservar/);
+  assert.equal(status.handoff, undefined);
+  assert.equal(calls.length, 1);
+});
+
+test('reproduce el diálogo con errores de escritura y continúa hasta una hora concreta', async () => {
+  const checked = [];
+  const { say } = scenario({
+    backend: {
+      catalog: async () => ({ currency: 'COP', categories: [{ services }] }),
+      availability: async ({ date }) => {
+        checked.push(date);
+        return { timezone, professionals: [{ professionalId: '10', name: professional.name,
+          slots: ['10:00', '15:00', '16:30'].map((localTime) => ({ localTime, branchId: '20' })),
+        }] };
+      },
+    },
+  });
+  for (const [text, expected] of [
+    ['que dias teines libre', /¿Para qué servicio\?/],
+    ['quiero reservar para el dia de hoy', /¿Para qué servicio quieres reservar\?/],
+    ['que servicios tienes', /Servicios disponibles/],
+    ['y los valores', /Precios de los servicios/],
+    ['y los valores de cada servicio', /Precios de los servicios/],
+    ['quiero el corte 1', /Cupos para Corte clásico el lunes 30 de noviembre de 2026/],
+    ['que dia tienes', /Próximos días con cupos/],
+    ['o que dia esta disponible', /Próximos días con cupos/],
+    ['que dia tienes disponible', /Próximos días con cupos/],
+    ['hoy a las 5 pm', /lunes 30 de noviembre de 2026[\s\S]*otros horarios/],
+    ['para mañana a las 9 am', /martes 1 de diciembre de 2026[\s\S]*otros horarios/],
+    ['para duespues de 3 dias a las 12 pm', /jueves 3 de diciembre de 2026[\s\S]*otros horarios/],
+    ['si no hay cupos que dias tienes', /Próximos días con cupos/],
+    ['entonces dame una de la 10', /¿Para qué día\?.*martes 1 de diciembre de 2026/],
+    ['quedo reservado ?', /La cita se confirma al completar la reserva/],
+    ['y por que no reservo', /La cita se confirma al completar la reserva/],
+    ['el segundo día', /Cupos para Corte clásico el martes 1 de diciembre de 2026[\s\S]*• 10:00[\s\S]*pendiente de confirmación/],
+  ]) {
+    const result = await say(text);
+    assert.match(result.text, expected, text);
+    assert.equal(result.handoff, undefined, text);
+  }
+  assert.equal(checked.at(-1), '2026-12-01');
+});
+
+test('revisa solo una semana de agenda, conserva filtros y omite los días sin cupos', async () => {
+  const calls = [];
+  const { say } = scenario({
+    backend: {
+      catalog: async () => ({ currency: 'COP', categories: [{ services }] }),
+      availability: async (query) => {
+        calls.push(query);
+        return { timezone, professionals: [{ professionalId: '10', name: professional.name,
+          slots: query.date === '2026-12-03' ? [{ localTime: '15:00', branchId: '20' }] : [],
+        }] };
+      },
+    },
+  });
+  const result = await say('q dias hay para corte clásico con Ana Ruiz en Sede Centro en la tarde');
+  assert.match(result.text, /• jueves 3 de diciembre de 2026 · 15:00/);
+  assert.equal(calls.length, 7);
+  assert.equal(calls.at(-1)?.date, '2026-12-06');
+  assert.ok(calls.every(({ professionalId, branchId }) => professionalId === '10' && branchId === '20'));
+  const picked = await say('dame la de las 3 pm');
+  assert.match(picked.text, /jueves 3 de diciembre de 2026[\s\S]*• 15:00/);
+  assert.equal(calls.at(-1)?.date, '2026-12-03');
+});
+
+test('una fecha fuera de rango requiere aclaración y no reutiliza la última fecha', async () => {
+  const { say, calls } = scenario();
+  await say('Corte clásico mañana');
+  assert.match((await say('en 120 días')).text, /¿Para qué día\?/);
+  assert.equal(calls.length, 1);
+});
+
+test('un sí después de que falta un cupo busca otros días', async () => {
+  const { say } = scenario();
+  const unavailable = await say('Corte clásico mañana a las 8 pm');
+  assert.match(unavailable.text, /otros horarios/);
+  assert.match((await say('sí porfa')).text, /Próximos días con cupos/);
+});
+
+test('filtra por el profesional citado por su primer nombre y muestra duración del catálogo', async () => {
+  const { say, calls } = scenario();
+  assert.match((await say('¿cuánto dura el corte clásico?')).text, /30 min/);
+  const result = await say('Necesito un corte clásico el viernes por la tarde con Ana');
+  assert.match(result.text, /Corte clásico el viernes 4 de diciembre de 2026/);
+  assert.equal(calls[0].professionalId, '10');
+});
+
+test('la IA extrae profesional y hora y el código verifica el dato en la agenda', async () => {
+  const interpret = createInterpreter({ url: 'https://modelo.example/chat', key: 'demo', model: 'demo', format: 'tools' }, async (_, init) => {
+    const request = JSON.parse(init?.body ?? 'null');
+    assert.equal(request.tool_choice.function.name, 'interpretar_consulta');
+    assert.ok(JSON.parse(request.messages[1].content).professionalNames.includes('Ana Ruiz'));
+    const args = { intent: 'availability', service: 'Manicure', professional: 'Ana Ruiz', date: '2026-12-01', time: '15:30', part: null };
+    return Response.json({ choices: [{ message: { tool_calls: [{
+      type: 'function', function: { name: 'interpretar_consulta', arguments: JSON.stringify(args) },
+    }] } }] });
+  });
+  const { say, calls } = scenario({ interpret });
+  const result = await say('Me organizas las uñas cuando termine la jornada con la misma persona');
+  assert.match(result.text, /• 15:30 · Ana Ruiz/);
+  assert.doesNotMatch(result.text, /• 15:00/);
+  assert.deepEqual(calls.map(({ serviceId, date, professionalId }) => [serviceId, date, professionalId]), [['3', '2026-12-01', '10']]);
+});
+
+test('un profesional ajeno al servicio requiere aclaración sin consultar su agenda', async () => {
+  const { say, calls } = scenario({ interpret: async () => ({
+    intent: 'availability', service: 'Manicure', professional: 'Nombre ajeno', date: '2026-12-01', time: '15:30', part: null,
+  }) });
+  assert.match((await say('Me organizas las uñas con mi profesional habitual')).text, /No encontré a ese profesional/);
+  assert.equal(calls.length, 0);
+});
+
+test('deriva a recepción cuando hay frustración explícita', async () => {
+  const { say, calls } = scenario();
+  const result = await say('No me estás entendiendo. Ya es la tercera vez que pregunto');
+  assert.match(result.text, /recepción/);
+  assert.ok(result.handoff);
+  assert.equal(calls.length, 0);
+});
+
+test('vuelve a comprobar el horario que el cliente escribe', async () => {
+  let available = true;
+  const { say } = scenario({ backend: {
+    catalog: async () => ({ currency: 'COP', categories: [{ services }] }),
+    availability: async () => ({ timezone, professionals: [{
+      professionalId: '10', name: professional.name,
+      slots: available ? [{ localTime: '15:00', branchId: '20' }] : [],
+    }] }),
+  } });
+  const listing = await say('precio corte clásico');
+  assert.match(listing.text, /30\.000/);
+  const options = await say('corte clásico mañana');
+  assert.equal(options.interaction, undefined);
+  assert.match(options.text, /15:00/);
+  available = false;
+  const picked = await say('Me sirve el de las tres de la tarde');
+  assert.match(picked.text, /No encontré cupos/);
+  assert.doesNotMatch(picked.text, /pendiente de confirmación/);
+});
+
+variants('despedida escrita naturalmente', ['chao', 'hasta luego', 'gracias, que tengas un buen día'], async ({ say }, text) => {
+  await say('quiero agendar manicure mañana');
+  const goodbye = await say(text);
+  assert.match(goodbye.text, /Hasta luego/);
+  assert.deepEqual(goodbye.context, {});
+});
+
+test('la IA relaciona una pregunta nueva con información publicada y el código responde', async () => {
+  const interpret = createInterpreter({ url: 'https://modelo.example/chat', key: 'demo', model: 'demo' }, async (_, init) => {
+    const request = JSON.parse(init?.body ?? 'null');
+    const input = JSON.parse(request.messages[1].content);
+    assert.deepEqual(input.faqCandidates, [{ id: '1', topics: ['dirección', 'dónde quedan'] }]);
+    assert.doesNotMatch(request.messages[1].content, /La sede Centro queda/);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ intent: 'faq', faqId: '1', answer: 'Dirección inventada' }) } }] });
+  });
+  const { say, calls } = scenario({ interpret });
+  assert.equal((await say('¿A qué parte de la ciudad les caigo?')).text, knowledge.articles[0].answer);
+  assert.equal(calls.length, 0);
+});
+
+test('la IA solo puede identificar preguntas frecuentes entre las que recibió', async () => {
+  const { say, calls } = scenario({ interpret: async () => ({ intent: 'faq', faqId: '2' }) });
+  const reply = await say('¿A qué parte de la ciudad les caigo?');
+  assert.match(reply.text, /¿Me cuentas un poco más/);
+  assert.equal(reply.handoff, undefined);
+  assert.equal(calls.length, 0);
+});
+
+test('saludo, tarifa y cupos reconocidos se resuelven sin llamar al modelo', async () => {
+  let predictions = 0;
+  const { say } = scenario({ interpret: async () => { predictions++; return null; } });
+  await say('quiubo parce');
+  await say('¿Cuánto vale Manicure?');
+  const response = await say('¿Tienes cupo mañana en la tarde?');
+  assert.match(response.text, /Cupos para Manicure/);
+  assert.equal(predictions, 0);
 });

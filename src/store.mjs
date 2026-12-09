@@ -92,6 +92,7 @@ export function openStore({ path, tenantSlug, phoneNumberId }) {
     const columns = all('PRAGMA table_info(messages)').map(({ name }) => name);
     if (!columns.includes('received_at')) db.exec('ALTER TABLE messages ADD COLUMN received_at INTEGER');
     if (!columns.includes('interaction')) db.exec('ALTER TABLE messages ADD COLUMN interaction TEXT');
+    if (!columns.includes('interaction_data')) db.exec('ALTER TABLE messages ADD COLUMN interaction_data TEXT');
     if (!columns.includes('send_started_at')) db.exec('ALTER TABLE messages ADD COLUMN send_started_at INTEGER');
     db.exec('CREATE INDEX IF NOT EXISTS pending_by_contact ON messages(contact_id, state, source, id)');
   });
@@ -124,9 +125,10 @@ export function openStore({ path, tenantSlug, phoneNumberId }) {
       );
     }
     run(
-      `INSERT INTO messages (contact_id, source, external_id, body, created_at, received_at, interaction, state)
-      VALUES (?, 'customer', ?, ?, ?, ?, ?, 'pending')`,
+      `INSERT INTO messages (contact_id, source, external_id, body, created_at, received_at, interaction, interaction_data, state)
+      VALUES (?, 'customer', ?, ?, ?, ?, ?, ?, 'pending')`,
       contactId, message.id, message.text, message.timestamp, receivedAt, message.interaction ?? null,
+      message.interactionData ? JSON.stringify(message.interactionData) : null,
     );
   }
 
@@ -169,7 +171,7 @@ export function openStore({ path, tenantSlug, phoneNumberId }) {
           const mode = result.handoff ? 'waiting' : 'bot';
           run('UPDATE contacts SET mode = ?, handoff_reason = ?, context = ? WHERE id = ?',
             mode, result.handoff ?? null, JSON.stringify(result.context), current.id);
-          enqueue(current.id, result.handoff ? 'handoff' : 'bot', result.text, now, result.interaction);
+          enqueue(current.id, result.handoff ? 'handoff' : 'bot', result.text, now, result.handoff ? 'handoff' : null);
         }
         for (const { id } of messages) run("UPDATE messages SET state = 'done' WHERE id = ?", id);
       });

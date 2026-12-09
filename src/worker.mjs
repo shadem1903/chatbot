@@ -1,5 +1,9 @@
 import { SERVICE_WINDOW_MS } from './store.mjs';
 
+function interactionData(message) {
+  try { return JSON.parse(message.interaction_data ?? 'null'); } catch { return null; }
+}
+
 export function createWorker({ store, assistant, send, debounceMs = 4_000, now = Date.now, logger = console }) {
   let running;
   let stopping = false;
@@ -14,14 +18,16 @@ export function createWorker({ store, assistant, send, debounceMs = 4_000, now =
         const active = batch.filter(({ created_at }) => created_at > time - SERVICE_WINDOW_MS);
         const text = active.map(({ body }) => body).filter(Boolean).join('\n');
         const result = contact.mode === 'bot' && active.length
-          ? await assistant.respond(text, JSON.parse(contact.context), new Date(time), { shortcut: message.interaction === 'shortcut' })
+          ? await assistant.respond(text, JSON.parse(contact.context), new Date(time), {
+            shortcut: message.interaction === 'shortcut', slotId: interactionData(message)?.slotId,
+          })
           : null;
         store.finishInbound(batch, contact, result, now());
         continue;
       }
       const contact = store.claimOutbound(message, now());
       if (contact) {
-        const result = await send({ bsuid: contact.bsuid, phone: contact.phone, text: message.body, interaction: message.interaction });
+        const result = await send({ bsuid: contact.bsuid, phone: contact.phone, text: message.body });
         store.finishOutbound(message.id, result);
       }
     }

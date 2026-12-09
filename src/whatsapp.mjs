@@ -4,13 +4,14 @@ const MAX_BODY = 1_048_576;
 const STATUS_RANK = { sent: 1, failed: 2, delivered: 3, read: 4 };
 const CUSTOMER_TYPES = new Set(['text', 'image', 'audio', 'video', 'document', 'sticker', 'contacts', 'location', 'button', 'interactive']);
 const MENU = new Map([
-  ['citas_catalogo', { title: 'Ver servicios', text: 'servicios' }],
-  ['citas_disponibilidad', { title: 'Ver cupos', text: 'disponibilidad' }],
-  ['citas_recepcion', { title: 'Hablar con recepción', text: 'hablar con una persona' }],
+  ['citas_catalogo', 'servicios'],
+  ['citas_disponibilidad', 'disponibilidad'],
+  ['citas_recepcion', 'hablar con una persona'],
 ]);
 const idPattern = /^[A-Za-z0-9_.=+/\-]{1,255}$/;
 const phonePattern = /^\d{7,15}$/;
 const bsuidPattern = /^[A-Z]{2}\.[A-Za-z0-9]{1,128}$/;
+const slotReplyPattern = /^citas_hora_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 function equal(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string') return false;
@@ -58,10 +59,13 @@ export function parseEvents(body, phoneNumberId, now = Date.now()) {
         const shortcut = message.type === 'interactive' && message.interactive?.type === 'button_reply'
           ? MENU.get(message.interactive.button_reply?.id)
           : undefined;
+        const slotId = message.type === 'interactive' && message.interactive?.type === 'list_reply'
+          ? valid(message.interactive.list_reply?.id, slotReplyPattern) : null;
         const text = message.type === 'text' && typeof message.text?.body === 'string'
           ? message.text.body.trim().slice(0, 2000)
-          : shortcut?.text ?? '';
-        messages.push({ id: message.id, phone, bsuid, timestamp: Math.min(timestamp, now), text, interaction: shortcut ? 'shortcut' : null });
+          : slotId ? 'Selección de horario' : shortcut ?? '';
+        messages.push({ id: message.id, phone, bsuid, timestamp: Math.min(timestamp, now), text,
+          interaction: shortcut || slotId ? 'shortcut' : null, ...(slotId ? { interactionData: { slotId } } : {}) });
       }
       for (const status of asArray(value.statuses)) {
         if (typeof status?.id !== 'string' || !idPattern.test(status.id) || !Object.hasOwn(STATUS_RANK, status.status)) continue;
@@ -115,17 +119,7 @@ export function createWebhook({ config, store, onAccepted, now = Date.now, logge
 
 export function createWhatsAppSender(config, fetchImpl = globalThis.fetch) {
   const endpoint = `https://graph.facebook.com/${config.graphVersion}/${config.phoneNumberId}/messages`;
-  return async ({ bsuid, phone, text, interaction }) => {
-    const content = interaction === 'menu' ? {
-      type: 'interactive',
-      interactive: {
-        type: 'button',
-        body: { text },
-        action: {
-          buttons: Array.from(MENU, ([id, { title }]) => ({ type: 'reply', reply: { id, title } })),
-        },
-      },
-    } : { type: 'text', text: { body: text, preview_url: false } };
+  return async ({ bsuid, phone, text }) => {
     let response;
     try {
       response = await fetchImpl(endpoint, {
@@ -137,7 +131,7 @@ export function createWhatsAppSender(config, fetchImpl = globalThis.fetch) {
           messaging_product: 'whatsapp',
           recipient_type: 'individual',
           ...(bsuid ? { recipient: bsuid } : { to: phone }),
-          ...content,
+          type: 'text', text: { body: text, preview_url: false },
         }),
       });
       if (!response.ok) return { state: response.status >= 500 ? 'uncertain' : 'failed' };

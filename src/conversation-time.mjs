@@ -1,14 +1,46 @@
 const DAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
 const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const HOURS = ['cero', 'una', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce'];
+const DAY_COUNTS = [...HOURS, 'trece', 'catorce', 'quince', 'dieciseis', 'diecisiete', 'dieciocho', 'diecinueve', 'veinte'];
+const CHAT_SPELLINGS = new Map(Object.entries({
+  q: 'que', k: 'que', ke: 'que', d: 'de', xq: 'por que', pq: 'por que',
+  duespues: 'despues', dispnible: 'disponible', dispnibles: 'disponibles', disponivle: 'disponible', disponivles: 'disponibles',
+  reserbar: 'reservar', recervar: 'reservar', rezervar: 'reservar', reserba: 'reserva', reserbado: 'reservado',
+  maniana: 'manana', mna: 'manana', mnn: 'manana', oy: 'hoy', precos: 'precios',
+  servcio: 'servicio', servcios: 'servicios', orarios: 'horarios', tienens: 'tienen',
+}));
+for (const word of ['tienes', 'tienen', 'fecha', 'disponible', 'disponibles', 'cupos', 'horario', 'horarios',
+  'reserva', 'reservar', 'reservado', 'agendar', 'manana', 'despues', 'servicio', 'servicios',
+  'valores', 'precio', 'precios', 'quiero', 'corte', 'clasico', 'manicure']) {
+  for (let index = 0; index < word.length - 1; index++) {
+    const typo = word.slice(0, index) + word.charAt(index + 1) + word.charAt(index) + word.slice(index + 2);
+    if (typo !== word && !CHAT_SPELLINGS.has(typo)) CHAT_SPELLINGS.set(typo, word);
+  }
+}
 const has = (query, phrase) => ` ${query} `.includes(` ${phrase} `);
 const pad = (number) => String(number).padStart(2, '0');
+const calendarDateLabel = new Intl.DateTimeFormat('es-CO', { dateStyle: 'full', timeZone: 'UTC' });
+const calendarDateList = new Intl.ListFormat('es-CO', { type: 'disjunction' });
+
+export function correctChatSpelling(query) {
+  return query.replace(/\b[a-z]+\b/g, (word) => CHAT_SPELLINGS.get(word) ?? word);
+}
 
 export function dateInZone(date, timeZone) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en', {
     year: 'numeric', month: '2-digit', day: '2-digit', timeZone,
   }).formatToParts(date).map(({ type, value }) => [type, value]));
   return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+// The calendar day is already local to the business. UTC preserves that day when formatting its label.
+export function formatCalendarDate(day) {
+  const date = new Date(`${day}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) ? calendarDateLabel.format(date).replace(',', '') : day;
+}
+
+export function formatCalendarOptions(days) {
+  return calendarDateList.format(days.map(formatCalendarDate));
 }
 
 export function validDate(value) {
@@ -48,6 +80,14 @@ export function requestedDate(text, query, today) {
     const after = query.slice(named.index + named[0].length);
     return calendarDate(named[1], month, after.match(/^(?: de | del | )(\d{4})\b/)?.[1], today);
   }
+  const relative = query.match(/\b(?:dentro de|despues de|de aqui a|en) (\d+|[a-z]+) (dias?|semanas?)\b/)
+    ?? query.match(/\b(\d+|[a-z]+) (dias?|semanas?) (?:despues|mas tarde)\b/);
+  if (relative) {
+    const [, count, unit] = relative;
+    const days = (/^\d+$/.test(count) ? Number(count) : DAY_COUNTS.indexOf(count === 'un' ? 'una' : count))
+      * (unit.startsWith('semana') ? 7 : 1);
+    if (days >= 0) return days <= 60 ? addDays(today, days) : null;
+  }
   if (has(query, 'pasado manana')) return addDays(today, 2);
   if (has(query, 'ayer')) return addDays(today, -1);
   if (has(query.replace(/\b(por|en|de) la manana\b/g, ''), 'manana')) return addDays(today, 1);
@@ -81,9 +121,14 @@ export function requestedTime(text, query) {
     const after = text.slice(colon.index + colon[0].length).trimStart();
     return readings(Number(colon[1]), Number(colon[2]), after.match(/^[ap][ .]*m\b/i)?.[0], true);
   }
-  const spoken = query.match(/\b(?:a las?|tipo|sobre las?) ([a-z0-9]+)\b/);
+  if (/\b(?:al mediodia|a medio dia)\b/.test(query)) return ['12:00'];
+  const spoken = query.match(/\b(\d{1,2})(?=[ap]m\b)/)
+    ?? query.match(/\b(?:a las?|tipo|sobre las?) ([a-z0-9]+)\b/)
+    ?? query.match(/\b(?:de|dame) las? (\d{1,2}|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)\b/)
+    ?? query.match(/^(?:(?:y|o) )?las (\d{1,2})$/)
+    ?? query.match(/\b(\d{1,2})(?= ?[ap] ?m\b)/);
   if (!spoken) return undefined;
   const hour = /^\d+$/.test(spoken[1]) ? Number(spoken[1]) : HOURS.indexOf(spoken[1]);
   const after = query.slice(spoken.index + spoken[0].length);
-  return readings(hour, 0, after.match(/^ (a ?m|p ?m|de la manana|de la tarde|de la noche)\b/)?.[1], false);
+  return readings(hour, 0, after.match(/^ ?(a ?m|p ?m|de la manana|de la tarde|de la noche)\b/)?.[1], false);
 }

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { loadFlowiseConfig } from './infrastructure/flowise.mjs';
 
 function required(env, key, pattern = /\S/) {
   const value = env[key]?.trim();
@@ -29,6 +30,8 @@ export function loadStorageConfig(env = process.env) {
 }
 
 export function loadAiConfig(env = process.env) {
+  const flowise = loadFlowiseConfig(env);
+  if (flowise) return flowise;
   if (env.CHATBOT_AI_URL || env.CHATBOT_AI_KEY || env.CHATBOT_AI_MODEL) {
     const format = env.CHATBOT_AI_FORMAT?.trim() || 'json';
     if (!['json', 'tools'].includes(format)) throw new Error('Configura CHATBOT_AI_FORMAT con json o tools.');
@@ -39,6 +42,10 @@ export function loadAiConfig(env = process.env) {
       key: required(env, 'CHATBOT_AI_KEY'),
     };
   }
+}
+
+export function loadBookingUrl(env = process.env) {
+  return httpsUrl(env, 'CHATBOT_BOOKING_URL');
 }
 
 function loadQueueConfig(env) {
@@ -92,7 +99,7 @@ export function loadWorkerConfig(env = process.env) {
     ...loadQueueConfig(env),
     baseUrl: required(env, 'CHATBOT_BACKEND_URL'),
     timezone,
-    bookingUrl: httpsUrl(env, 'CHATBOT_BOOKING_URL'),
+    bookingUrl: loadBookingUrl(env),
     knowledge: loadKnowledge(env.CHATBOT_KNOWLEDGE_FILE),
     whatsapp: {
       phoneNumberId: storage.phoneNumberId,

@@ -12,7 +12,33 @@ npm --prefix "$HOME/Documents/GitHub/chatbot" run demo
 
 Escribe «Hola», «Quiero un corte», «Quiero una reserva» y «Mañana en la tarde». Si hay varios cortes en el catálogo, el bot te pide que elijas uno. Prueba también «servicios», «quiero otro», «listo, muchas gracias» y «¿qué otra cosa tienes?». El agradecimiento cierra la consulta pendiente y el bot atiende la nueva pregunta. La demo usa datos simulados. Escribe `reiniciar` para empezar otra conversación o `salir` para cerrar. También funcionan `/reiniciar` y `/salir`.
 
+Para ver los nombres y sus tarifas juntos, escribe «¿Cuánto cuestan todos los servicios?» o «Lista de precios». Si el catálogo ocupa varias páginas, escribe «más» para continuar.
+
+Después de elegir un servicio, prueba «q dias teines libre», «para después de tres días a las 12 pm» y «dame una de la 10». El bot revisa hasta siete días para mostrar hasta tres fechas con cupos. Si la hora puede corresponder a varias fechas, te pide elegir una. Consulta «¿quedó reservado?» para ver cómo confirmar la cita en la app o con recepción.
+
+Puedes escribir un día de la semana o una fecha completa, como «miércoles 2 de diciembre de 2026». El bot muestra ese mismo formato en sus respuestas de agenda.
+
 Para probar esas preguntas con datos del negocio, arranca `backManagementQuotes`, configura `CHATBOT_BACKEND_URL` y `CHATBOT_TENANT_SLUG` en `.env`, y ejecuta `npm run demo -- --backend`. Escribe el nombre de un servicio de ese negocio. La conversación se ejecuta en la terminal y consulta las rutas públicas de catálogo y disponibilidad del backend.
+
+## Usar Flowise con el bot de citas
+
+Flowise interpreta las frases que las reglas locales necesitan aclarar. El Agentflow extrae la intención, el servicio, el profesional y la fecha u hora. También puede reconocer el tema de una pregunta frecuente. El backend valida estos datos y responde con su catálogo, su agenda y sus respuestas publicadas. Los saludos y las consultas que el bot resuelve localmente no consumen tokens de Gemini.
+
+1. Desde `chatbot`, ejecuta `npm run flowise:export`. Genera `data/flowise-citas.json` a partir de la plantilla de salida estructurada de la copia vecina `../flowise`. Si la copia está en otra ubicación, pasa su ruta con `npm run flowise:export -- /ruta/flowise`.
+2. Inicia la copia compilada con `cd ~/Documents/GitHub/flowise` y `HOST=127.0.0.1 npm start`. Abre `http://127.0.0.1:3000`, crea un **Agentflow** y selecciona **Load Agents** en su menú de configuración para cargar el JSON. En el nodo **LLM**, selecciona tu credencial de **Google Generative AI**, verifica el modelo y guarda el flujo. [Agentflow V2](https://docs.flowiseai.com/using-flowise/agentflowv2)
+3. Abre **API Endpoint** en el flujo guardado. El ID es el segmento que sigue a `/api/v1/prediction/`. La URL del `.env` es la dirección base de Flowise. Si asignas una clave al flujo, colócala en `CHATBOT_FLOWISE_API_KEY`. Esa clave autentica al chatbot con Flowise. La clave de Gemini se configura en el nodo LLM. [Prediction API](https://docs.flowiseai.com/using-flowise/prediction)
+
+```dotenv
+CHATBOT_FLOWISE_URL=http://127.0.0.1:3000
+CHATBOT_FLOWISE_FLOW_ID=ID_DEL_AGENTFLOW_GUARDADO
+CHATBOT_FLOWISE_API_KEY=
+```
+
+Prueba con `npm run demo -- --ai`. Para consultar el catálogo y los cupos reales de desarrollo, usa `npm run demo -- --backend --ai`. Empieza con «buenas» y luego escribe una consulta con el nombre de un servicio del catálogo, como «¿Me puede hacer un campito pal corte clásico el viernes al final del día?».
+
+Para el webhook integrado de WhatsApp, agrega las mismas tres variables con el prefijo `ASSISTANT_` en el `.env` de `backManagementQuotes` y reinicia ese backend. Flowise tiene prioridad sobre el proveedor directo cuando está configurado. Si falla la llamada, el bot pide aclaración o usa el flujo habitual de recepción. Para usarlo desde otro equipo o desde un contenedor, configura una URL HTTPS alcanzable por ese proceso y una clave de Flowise.
+
+El flujo usa una llamada a Gemini por consulta delegada. Recibe el turno actual con correos y números largos enmascarados y el contexto que necesita para interpretarlo. Flowise puede guardar ejecuciones y mensajes en su propio almacenamiento. Los cupos, las reservas y la ficha de cliente siguen en la base del backend.
 
 ## Evaluación de conversaciones
 
@@ -21,7 +47,7 @@ npm run test:conversation
 npm test
 ```
 
-La primera orden verifica frases y conversaciones completas con fechas y datos fijos. Cubre saludos informales, catálogos, precios, citas, preguntas frecuentes, recepción, selección por número, cambios de servicio, fechas locales, horas exactas, «otro día» y «otra hora». Comprueba el servicio y la fecha consultados, los horarios mostrados y la continuidad de la reserva. La segunda ejecuta también las pruebas de WhatsApp simulado, deduplicación, bandeja y salida de la demo.
+La primera orden verifica frases y conversaciones completas con fechas y datos fijos. Cubre saludos informales, catálogos, precios, citas, preguntas frecuentes, recepción, cambios de servicio, fechas locales, horas exactas, «otro día» y «otra hora». Comprueba el servicio y la fecha consultados, los horarios mostrados y la continuidad de la reserva. La segunda ejecuta también las pruebas de WhatsApp simulado, Flowise, deduplicación, bandeja y salida de la demo.
 
 La primera corrida detectó 46 fallos en 128 casos en la demo y 77 en el asistente del backend. Después de las correcciones iniciales, ambas implementaciones pasaron los 136 escenarios de conversación. La matriz incorpora además agradecimientos, rechazos, formas de pedir alternativas y el diálogo completo con un solo servicio. Usa una fecha fija y reproduce cada error con un caso automatizado antes de volver a la prueba manual.
 
@@ -73,7 +99,7 @@ La colección Postman del backend permite publicar preguntas, tomar una conversa
 
 El piloto atiende un negocio y un número de WhatsApp. Responde en español, consulta precios y cupos del backend, lee las preguntas frecuentes y guarda conversaciones en una bandeja local. Si el cliente necesita reservar, recibe el enlace a la app del negocio. Si pide a una persona, el bot pasa el chat a recepción.
 
-Al saludar, el cliente recibe los botones **Ver servicios**, **Ver cupos** y **Hablar con recepción**. Estos botones se ejecutan por código. Los textos que llegan seguidos se guardan y el bot los procesa en una sola consulta después de cuatro segundos sin un texto nuevo de esa conversación. `CHATBOT_DEBOUNCE_MS` controla la espera. El procesamiento corre después de que el webhook confirma la recepción. [Botones de respuesta de WhatsApp](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-reply-buttons-messages)
+El cliente conversa por texto. Puede decir «quiubo», «¿cuánto vale el corte?» o «me sirve el viernes a las tres» con sus propias palabras. El bot consulta la agenda y pide solo el dato que le falta. Los mensajes seguidos se agrupan después de cuatro segundos sin texto nuevo de esa conversación. `CHATBOT_DEBOUNCE_MS` controla la espera. El procesamiento corre después de que el webhook confirma la recepción.
 
 1. Con Node.js 22.13 o posterior, crea `.env` desde `.env.example` si todavía no existe. Define `CHATBOT_BACKEND_URL` y `CHATBOT_TENANT_SLUG` para un negocio activo con agenda. Configura su zona en `CHATBOT_TIMEZONE` y el enlace HTTPS de su app en `CHATBOT_BOOKING_URL`.
 2. Usa el número de prueba de Meta e indica el ID del número, la versión de Graph API, el token de acceso y el secreto de app en las variables `WHATSAPP_*`. Elige también un `WHATSAPP_VERIFY_TOKEN` aleatorio de al menos 16 caracteres. Meta lo usa para verificar el callback. [Configuración de webhooks de Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview)
@@ -130,7 +156,7 @@ El piloto independiente conserva el flujo para pruebas locales. El canal integra
 flowchart LR
     WhatsApp[WhatsApp del negocio] <--> Meta[Meta WhatsApp Cloud API]
     Meta <--> Webhook[Webhook y cola persistente del piloto]
-    Webhook <--> Bot[Botones y texto agrupado]
+    Webhook <--> Bot[Conversación por texto agrupado]
     Bot <--> IA[IA para texto que requiere interpretación]
     Bot --> Conocimiento[Preguntas frecuentes del negocio]
     Bot <--> Backend[API pública de backManagementQuotes]
@@ -179,7 +205,9 @@ El canal integrado de `backManagementQuotes` mantiene las citas, clientes, histo
 
 ### Interpretación con IA
 
-Con `CHATBOT_AI_FORMAT=tools`, un proveedor compatible con Chat Completions devuelve la llamada `interpretar_consulta`. El asistente verifica el servicio contra el catálogo, valida la fecha y consulta la agenda antes de mostrar cupos. `CHATBOT_AI_FORMAT=json` conserva el formato predeterminado. Puedes probar ambos en terminal con `npm run demo -- --backend --ai`. [OpenAI Function Calling](https://developers.openai.com/api/docs/guides/function-calling) · [Compatibilidad de Gemini](https://aistudio.google.com/docs/openai#function-calling)
+Con `CHATBOT_AI_FORMAT=tools` en el piloto o `ASSISTANT_AI_FORMAT=tools` en el backend, un proveedor compatible con Chat Completions devuelve la llamada `interpretar_consulta`. El modelo identifica intención, servicio, profesional, fecha y hora. El asistente verifica servicio y profesional en el catálogo y consulta la agenda para mostrar cupos. Puedes usar el formato `json` con el mismo contrato o probar el piloto con `npm run demo -- --backend --ai`. [OpenAI Function Calling](https://developers.openai.com/api/docs/guides/function-calling) · [Compatibilidad de Gemini](https://aistudio.google.com/docs/openai#function-calling)
+
+El bot responde con texto y usa Gemini cuando las reglas necesitan interpretar la consulta. Para preguntas frecuentes redactadas de otra manera, Gemini recibe temas de hasta doce artículos del negocio con identificadores temporales. El código comprueba el identificador y responde con el texto publicado. Una frase como «Me queda bien el viernes a las tres» vuelve a consultar la disponibilidad para ese servicio y profesional. La confirmación se completa en la app o con recepción.
 
 ### Ingesta de conocimiento
 

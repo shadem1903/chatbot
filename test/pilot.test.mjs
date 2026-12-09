@@ -103,9 +103,8 @@ test('valida el challenge, la firma y el número conectado antes de encolar', as
   assert.equal(sent.length, 1);
   assert.equal(sent[0].recipient, 'CO.USER1');
   assert.equal(sent[0].to, undefined);
-  assert.equal(sent[0].interactive.type, 'button');
-  assert.deepEqual(sent[0].interactive.action.buttons.map(({ reply }) => reply.id),
-    ['citas_catalogo', 'citas_disponibilidad', 'citas_recepcion']);
+  assert.equal(sent[0].type, 'text');
+  assert.match(sent[0].text.body, /¿En qué te puedo ayudar\?/);
   assert.equal(store.history(1).length, 2);
 });
 
@@ -146,7 +145,7 @@ test('ejecuta un botón al recibirlo y mantiene el procesamiento de los demás c
   await worker.run();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].recipient, 'CO.USER1');
-  assert.match(sent[0].text.body, /¿Para qué servicio\?/);
+  assert.match(sent[0].text.body, /¿Para qué día\?/);
   await request(webhook, payload([event('', 'wamid.human', button('citas_recepcion'))]));
   await worker.run();
   assert.equal(store.getContact(2).mode, 'waiting');
@@ -165,15 +164,33 @@ test('consulta precio efectivo y agenda en la fecha local con contexto entre men
   assert.doesNotMatch(sent[0].text.body, /\$45\.000/);
   await request(webhook, payload([event('¿Hay cupo mañana en la tarde en Centro?', 'wamid.in2')]));
   await worker.run();
-  assert.match(sent[1].text.body, /2026-11-29/);
-  assert.match(sent[1].text.body, /15:00 · Ana Ruiz · Centro · \$50\.000/);
-  assert.doesNotMatch(sent[1].text.body, /09:00/);
-  assert.match(sent[1].text.body, /https:\/\/salon.example\/reservar/);
+  const message = sent[1].text.body;
+  assert.match(message, /domingo 29 de noviembre de 2026/);
+  assert.match(message, /15:00 · Ana Ruiz · Centro · \$50\.000/);
+  assert.doesNotMatch(message, /09:00/);
+  assert.match(message, /https:\/\/salon.example\/reservar/);
+  assert.equal(backendCalls.at(-1).searchParams.get('date'), '2026-11-29');
   assert.equal(backendCalls.at(-1).searchParams.get('branchId'), '20');
   assert.equal(backendCalls.at(-1).pathname, '/api/v1/public/tenants/salon-demo/availability');
   await request(webhook, payload([event('¿Y el 2026-02-30?', 'wamid.in3')]));
   await worker.run();
   assert.match(sent[2].text.body, /¿Para qué día\?/);
+});
+
+test('WhatsApp usa texto libre para consultar y pedir el cupo exacto', async (t) => {
+  const { webhook, worker, sent, backendCalls } = pilot(t);
+  await request(webhook, payload([event('quiero agendar manicure mañana')]));
+  await worker.run();
+  assert.equal(sent[0].type, 'text');
+  assert.match(sent[0].text.body, /09:00[\s\S]*15:00/);
+  assert.equal(sent[0].interactive, undefined);
+  await request(webhook, payload([event('Me queda bien el de las tres de la tarde con Ana', 'wamid.hora1')]));
+  await worker.run();
+  assert.equal(sent[1].type, 'text');
+  assert.match(sent[1].text.body, /15:00 · Ana Ruiz[\s\S]*pendiente de confirmación/);
+  assert.doesNotMatch(sent[1].text.body, /09:00/);
+  const query = backendCalls.at(-1).searchParams;
+  assert.deepEqual(Object.fromEntries(query), { serviceId: '12', date: '2026-11-29', professionalId: '18' });
 });
 
 test('aclara qué corte quiere el cliente y conserva la reserva hasta que elija servicio y fecha', async () => {
@@ -250,7 +267,7 @@ test('más opciones muestra la siguiente página del catálogo', async () => {
   assert.match(first.text, /Servicio 10/);
   assert.doesNotMatch(first.text, /Servicio 11/);
   const next = await assistant.respond('otra opción', first.context, time);
-  assert.match(next.text, /Más servicios disponibles\n• 1\. Servicio 11/);
+  assert.match(next.text, /Más servicios disponibles\n• Servicio 11/);
   assert.doesNotMatch(next.text, /Servicio 10/);
   const end = await assistant.respond('más opciones', next.context, time);
   assert.match(end.text, /Ya te mostré todos los servicios disponibles/);
@@ -386,7 +403,7 @@ test('la función del modelo usa el catálogo y la agenda para verificar los cup
   const { assistant, backendCalls } = pilot(t, { interpret });
   const query = '¿Me hacen las uñas cuando termine de trabajar?';
   const result = await assistant.respond(query, {}, new Date(now));
-  assert.match(result.text, /Cupos para Manicure el 2026-11-30/);
+  assert.match(result.text, /Cupos para Manicure el lunes 30 de noviembre de 2026/);
   assert.match(result.text, /15:00/);
   assert.doesNotMatch(result.text, /17:00|09:00/);
   assert.equal(backendCalls[1].searchParams.get('serviceId'), '12');
@@ -394,6 +411,6 @@ test('la función del modelo usa el catálogo y la agenda para verificar los cup
 
   functionName = 'reservar_cita';
   const rejected = await assistant.respond(query, {}, new Date(now));
-  assert.match(rejected.text, /¿Quieres consultar un precio/);
+  assert.match(rejected.text, /¿Me cuentas un poco más/);
   assert.equal(backendCalls.length, 3);
 });

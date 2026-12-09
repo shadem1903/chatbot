@@ -1,10 +1,12 @@
 import { createInterface } from 'node:readline';
 import { createAssistant } from './assistant.mjs';
 import { createBackendClient } from './backend.mjs';
-import { loadAiConfig, loadKnowledge } from './config.mjs';
+import { loadAiConfig, loadBookingUrl, loadKnowledge } from './config.mjs';
+import { dateInZone } from './conversation-time.mjs';
 import { createInterpreter } from './interpret.mjs';
 
 const demoTimezone = 'America/Bogota';
+const demoClock = new Intl.DateTimeFormat('en-GB', { timeZone: demoTimezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const demoService = {
   id: '12',
   name: 'Corte clásico',
@@ -20,11 +22,14 @@ const demoBackend = {
   },
   async availability({ date, serviceId, professionalId, branchId }) {
     const matches = (!professionalId || professionalId === '18') && (!branchId || branchId === '20');
+    const now = new Date();
+    const minimumTime = date === dateInZone(now, demoTimezone) ? demoClock.format(now) : '';
     return {
       date, serviceId, timezone: demoTimezone,
       professionals: matches ? [{
         professionalId: '18', name: demoProfessional.name,
-        slots: ['10:00', '15:00', '16:30'].map((localTime) => ({ localTime, branchId: '20' })),
+        slots: ['10:00', '15:00', '16:30'].filter((localTime) => localTime > minimumTime)
+          .map((localTime) => ({ localTime, branchId: '20' })),
       }] : [],
     };
   },
@@ -38,7 +43,7 @@ async function run() {
   const live = args.includes('--backend');
   const withAi = args.includes('--ai');
   const ai = withAi ? loadAiConfig() : undefined;
-  if (withAi && !ai) throw new Error('Configura CHATBOT_AI_URL, CHATBOT_AI_MODEL y CHATBOT_AI_KEY para usar --ai.');
+  if (withAi && !ai) throw new Error('Configura CHATBOT_FLOWISE_URL y CHATBOT_FLOWISE_FLOW_ID, o las variables CHATBOT_AI_* para usar --ai.');
   const timezone = live && process.env.CHATBOT_TIMEZONE ? process.env.CHATBOT_TIMEZONE : demoTimezone;
   new Intl.DateTimeFormat('es', { timeZone: timezone });
   const backend = live
@@ -51,9 +56,13 @@ async function run() {
     ? loadKnowledge(process.env.CHATBOT_KNOWLEDGE_FILE)
     : loadKnowledge(new URL('../knowledge.example.json', import.meta.url));
   if (!live) knowledge.branches = { 20: 'Sede Centro' };
-  const bot = createAssistant({ backend, knowledge, timezone, interpret: ai ? createInterpreter(ai) : undefined });
+  const bot = createAssistant({
+    backend, knowledge, timezone, bookingUrl: live ? loadBookingUrl() : undefined,
+    interpret: ai ? createInterpreter(ai) : undefined,
+  });
 
   console.log(live ? 'Prueba del asistente local con el catálogo y la agenda del backend.' : 'Prueba del asistente con datos simulados.');
+  if (ai?.provider === 'flowise') console.log('Flowise se usa cuando el asistente necesita interpretar texto libre.');
   if (!live) console.log('Prueba «¿Cuánto cuesta Corte clásico?» y luego «¿Hay cupos mañana en la tarde?».');
   console.log('Escribe reiniciar para volver a empezar o salir para cerrar.');
 
@@ -78,7 +87,6 @@ async function run() {
         context = result.context;
         waiting = Boolean(result.handoff);
         console.log(`Bot > ${result.text}`);
-        if (result.interaction === 'menu') console.log('Opciones · Ver servicios · Ver cupos · Hablar con recepción');
       }
       if (process.stdin.isTTY) input.prompt();
     }
